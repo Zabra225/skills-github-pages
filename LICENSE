@@ -1,7 +1,251 @@
-Copyright (c) GitHub, Inc.
+import pandas as pd
+import numpy as np
+from datetime import datetime, timedelta
+import requests
+import time
 
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the “Software”), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+class TradingBot:
+    """
+    Bot de trading basé sur la stratégie des moyennes mobiles
+    Stratégie : Achat quand MA courte > MA longue, Vente inversement
+    """
+    
+    def __init__(self, short_window=20, long_window=50, capital_initial=10000):
+        """
+        Initialisation du bot
+        
+        Args:
+            short_window: Période de la moyenne mobile courte (par défaut 20)
+            long_window: Période de la moyenne mobile longue (par défaut 50)
+            capital_initial: Capital de départ en USD
+        """
+        self.short_window = short_window
+        self.long_window = long_window
+        self.capital = capital_initial
+        self.position = None  # None, 'long', ou 'short'
+        self.trades = []
+        self.portfolio_value = []
+        
+    def get_historical_data(self, pair, days=100):
+        """
+        Récupère les données historiques (simulation avec données aléatoires)
+        En production, utilisez une vraie API comme Binance, OANDA, etc.
+        
+        Args:
+            pair: Paire de devises (ex: 'EUR/USD')
+            days: Nombre de jours de données
+        """
+        print(f"📊 Récupération des données pour {pair}...")
+        
+        # Simulation de données (remplacez par une vraie API en production)
+        dates = pd.date_range(end=datetime.now(), periods=days, freq='H')
+        base_price = 1.10 if 'EUR' in pair else 100
+        
+        # Génération de prix réalistes avec tendance et volatilité
+        returns = np.random.randn(days) * 0.01 + 0.0001
+        prices = base_price * (1 + returns).cumprod()
+        
+        df = pd.DataFrame({
+            'timestamp': dates,
+            'open': prices * (1 + np.random.randn(days) * 0.002),
+            'high': prices * (1 + np.random.uniform(0, 0.01, days)),
+            'low': prices * (1 - np.random.uniform(0, 0.01, days)),
+            'close': prices,
+            'volume': np.random.randint(1000, 10000, days)
+        })
+        
+        return df
+    
+    def calculate_moving_averages(self, df):
+        """
+        Calcule les moyennes mobiles simples (SMA)
+        
+        Args:
+            df: DataFrame avec les prix
+        """
+        df['MA_short'] = df['close'].rolling(window=self.short_window).mean()
+        df['MA_long'] = df['close'].rolling(window=self.long_window).mean()
+        
+        # Signal : 1 = achat, -1 = vente, 0 = neutre
+        df['signal'] = 0
+        df.loc[df['MA_short'] > df['MA_long'], 'signal'] = 1
+        df.loc[df['MA_short'] < df['MA_long'], 'signal'] = -1
+        
+        # Détection des croisements
+        df['position'] = df['signal'].diff()
+        
+        return df
+    
+    def backtest_strategy(self, pair, df):
+        """
+        Teste la stratégie sur les données historiques
+        
+        Args:
+            pair: Paire de devises
+            df: DataFrame avec les données et signaux
+        """
+        print(f"\n🔄 Backtesting de la stratégie sur {pair}...")
+        
+        capital = self.capital
+        position = 0  # Quantité détenue
+        entry_price = 0
+        
+        for i in range(len(df)):
+            if i < self.long_window:
+                continue
+                
+            current_price = df.iloc[i]['close']
+            signal = df.iloc[i]['position']
+            
+            # Signal d'achat (croisement haussier)
+            if signal == 2 and position == 0:
+                position = capital / current_price
+                entry_price = current_price
+                self.trades.append({
+                    'date': df.iloc[i]['timestamp'],
+                    'type': 'BUY',
+                    'price': current_price,
+                    'quantity': position,
+                    'capital': capital
+                })
+                print(f"✅ ACHAT à {current_price:.4f} - Quantité: {position:.2f}")
+            
+            # Signal de vente (croisement baissier)
+            elif signal == -2 and position > 0:
+                capital = position * current_price
+                profit = capital - self.capital
+                profit_pct = (profit / self.capital) * 100
+                
+                self.trades.append({
+                    'date': df.iloc[i]['timestamp'],
+                    'type': 'SELL',
+                    'price': current_price,
+                    'quantity': position,
+                    'capital': capital,
+                    'profit': profit,
+                    'profit_pct': profit_pct
+                })
+                print(f"💰 VENTE à {current_price:.4f} - Profit: {profit:.2f}$ ({profit_pct:.2f}%)")
+                position = 0
+            
+            # Calcul de la valeur du portfolio
+            if position > 0:
+                portfolio_val = position * current_price
+            else:
+                portfolio_val = capital
+            
+            self.portfolio_value.append({
+                'date': df.iloc[i]['timestamp'],
+                'value': portfolio_val
+            })
+        
+        return capital
+    
+    def display_results(self, pair, final_capital):
+        """
+        Affiche les résultats du backtest
+        """
+        print(f"\n{'='*60}")
+        print(f"📈 RÉSULTATS DU BACKTEST - {pair}")
+        print(f"{'='*60}")
+        print(f"Capital initial    : {self.capital:.2f} $")
+        print(f"Capital final      : {final_capital:.2f} $")
+        
+        total_profit = final_capital - self.capital
+        total_profit_pct = (total_profit / self.capital) * 100
+        
+        print(f"Profit/Perte total : {total_profit:.2f} $ ({total_profit_pct:.2f}%)")
+        print(f"Nombre de trades   : {len([t for t in self.trades if t['type'] == 'BUY'])}")
+        
+        # Calcul des trades gagnants/perdants
+        sell_trades = [t for t in self.trades if t['type'] == 'SELL']
+        if sell_trades:
+            winning_trades = len([t for t in sell_trades if t['profit'] > 0])
+            win_rate = (winning_trades / len(sell_trades)) * 100
+            print(f"Taux de réussite   : {win_rate:.1f}%")
+        
+        print(f"{'='*60}\n")
+    
+    def run_multi_pairs(self, pairs_list):
+        """
+        Exécute le backtest sur plusieurs paires de devises
+        
+        Args:
+            pairs_list: Liste des paires à analyser
+        """
+        results = {}
+        
+        print(f"\n🚀 Démarrage du bot de trading")
+        print(f"Stratégie : Moyennes Mobiles (MA{self.short_window}/MA{self.long_window})")
+        print(f"Capital initial : {self.capital} $\n")
+        
+        for pair in pairs_list:
+            # Réinitialiser pour chaque paire
+            self.trades = []
+            self.portfolio_value = []
+            
+            # Récupérer les données
+            df = self.get_historical_data(pair, days=200)
+            
+            # Calculer les moyennes mobiles
+            df = self.calculate_moving_averages(df)
+            
+            # Exécuter le backtest
+            final_capital = self.backtest_strategy(pair, df)
+            
+            # Afficher les résultats
+            self.display_results(pair, final_capital)
+            
+            # Stocker les résultats
+            results[pair] = {
+                'capital_final': final_capital,
+                'profit': final_capital - self.capital,
+                'profit_pct': ((final_capital - self.capital) / self.capital) * 100,
+                'trades': len(self.trades)
+            }
+            
+            time.sleep(0.5)  # Pause entre les paires
+        
+        return results
 
-The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
-THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+# ============================================================================
+# EXEMPLE D'UTILISATION
+# ============================================================================
+
+if __name__ == "__main__":
+    # Configuration du bot
+    bot = TradingBot(
+        short_window=20,    # MA courte (20 périodes)
+        long_window=50,     # MA longue (50 périodes)
+        capital_initial=10000  # Capital de départ : 10,000 $
+    )
+    
+    # Liste des paires de devises à analyser
+    pairs = [
+        'EUR/USD',  # Euro / Dollar US
+        'GBP/USD',  # Livre Sterling / Dollar US
+        'USD/JPY',  # Dollar US / Yen
+        'AUD/USD',  # Dollar Australien / Dollar US
+        'USD/CHF',  # Dollar US / Franc Suisse
+    ]
+    
+    # Lancer le backtest sur toutes les paires
+    results = bot.run_multi_pairs(pairs)
+    
+    # Résumé final
+    print("\n" + "="*60)
+    print("📊 RÉSUMÉ COMPARATIF DES PAIRES")
+    print("="*60)
+    
+    for pair, data in results.items():
+        print(f"{pair:10} | Profit: {data['profit']:8.2f}$ ({data['profit_pct']:6.2f}%) | Trades: {data['trades']:2}")
+    
+    print("="*60)
+    print("\n✅ Analyse terminée !")
+    print("\n💡 PROCHAINES ÉTAPES :")
+    print("1. Connectez ce bot à une vraie API (Binance, OANDA, Interactive Brokers)")
+    print("2. Ajoutez des filtres de gestion du risque (stop-loss, take-profit)")
+    print("3. Optimisez les paramètres (fenêtres de MA, capital par trade)")
+    print("4. Testez avec des données en temps réel")
+    print("5. Implémentez un système de notifications")
